@@ -47,6 +47,10 @@ button {
   height: 100%;
 }
 
+.app.tool-stylus .scene {
+  cursor: crosshair;
+}
+
 .paper {
   position: absolute;
   inset: 0;

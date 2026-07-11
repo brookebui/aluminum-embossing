@@ -1,15 +1,13 @@
 import { useState } from 'react'
 import { Canvas } from '@react-three/fiber'
-import { AluminumSheet } from './AluminumSheet'
+import { AluminumSheet, type Tool } from './AluminumSheet'
 import './index.css'
-
-type Tool = 'cut' | 'stylus' | null
 
 export default function App() {
   const [tool, setTool] = useState<Tool>(null)
 
   return (
-    <div className="app">
+    <div className={`app${tool === 'stylus' ? ' tool-stylus' : ''}`}>
       <div className="paper" aria-hidden="true" />
       <div className="grain" aria-hidden="true" />
 
@@ -21,13 +19,14 @@ export default function App() {
           powerPreference: 'high-performance',
         }}
         dpr={[1, 1.5]}
-        camera={{ position: [0, 5.0, 2.4], fov: 28, near: 0.1, far: 40 }}
+        camera={{ position: [0, 5.6, 0.55], fov: 26, near: 0.1, far: 40 }}
         onCreated={({ gl, camera }) => {
           gl.setClearColor(0x000000, 0)
+          gl.toneMappingExposure = 1.15
           camera.lookAt(0, 0, 0)
         }}
       >
-        <AluminumSheet />
+        <AluminumSheet tool={tool} />
       </Canvas>
 
       <nav className="toolbar" aria-label="Tools">
@@ -49,7 +48,9 @@ export default function App() {
         </button>
       </nav>
 
-      <p className="hint">Hold Space to tilt</p>
+      <p className="hint">
+        {tool === 'stylus' ? 'Drag to emboss · Space to tilt' : 'Hold Space to tilt'}
+      </p>
     </div>
   )
 }
