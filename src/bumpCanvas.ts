@@ -2,8 +2,16 @@ import * as THREE from 'three'
 
 export const BUMP_SIZE = 512
 const NEUTRAL = 128
-const BRUSH_RADIUS_PX = 9
-const STAMP_SPACING = 0.35 // fraction of brush radius in UV space
+
+/** Ball-point tip radius in bump-map pixels. */
+export const BALL_RADIUS_PX = 7
+const STAMP_SPACING = 0.32
+/** Height drop per stamp (0–1). Builds gradually across a stroke. */
+export const INDENT_PER_STAMP = 0.22
+/** Extra height drop per second while holding still. */
+export const INDENT_DWELL_PER_SEC = 0.9
+/** Max channel darkening at full strength (out of 255). */
+const MAX_DEPTH = 70
 
 /** Create a canvas + texture with fine horizontal brush grain. */
 export function createBumpCanvas(): {
@@ -22,6 +30,9 @@ export function createBumpCanvas(): {
   texture.wrapS = THREE.ClampToEdgeWrapping
   texture.wrapT = THREE.ClampToEdgeWrapping
   texture.colorSpace = THREE.NoColorSpace
+  texture.minFilter = THREE.LinearFilter
+  texture.magFilter = THREE.LinearFilter
+  texture.generateMipmaps = false
   texture.needsUpdate = true
 
   return { canvas, ctx, texture }
@@ -32,48 +43,90 @@ export function clearBump(ctx: CanvasRenderingContext2D, texture: THREE.CanvasTe
   texture.needsUpdate = true
 }
 
-/** Soft indent stamp at UV (0–1). Darker = recessed under bump lighting. */
-export function stampEmboss(
+/**
+ * Soft ball-point indent at UV (0–1).
+ * Directly darkens height pixels so Three.js bump lighting can see the groove.
+ */
+export function stampBallPoint(
   ctx: CanvasRenderingContext2D,
   texture: THREE.CanvasTexture,
   u: number,
   v: number,
-  radiusPx = BRUSH_RADIUS_PX,
+  strength = INDENT_PER_STAMP,
+  radiusPx = BALL_RADIUS_PX,
 ) {
-  const x = u * ctx.canvas.width
-  const y = (1 - v) * ctx.canvas.height
+  const width = ctx.canvas.width
+  const height = ctx.canvas.height
+  const cx = u * width
+  const cy = (1 - v) * height
+  const r = radiusPx
+  const r2 = r * r
+  const depth = MAX_DEPTH * Math.max(0, Math.min(1, strength))
 
-  ctx.save()
-  ctx.globalCompositeOperation = 'source-over'
-  const g = ctx.createRadialGradient(x, y, 0, x, y, radiusPx)
-  // Quiet mid-gray — grooves read via light, not as dark outlines
-  g.addColorStop(0, 'rgba(78, 78, 78, 0.28)')
-  g.addColorStop(0.45, 'rgba(100, 100, 100, 0.12)')
-  g.addColorStop(1, 'rgba(128, 128, 128, 0)')
-  ctx.fillStyle = g
-  ctx.beginPath()
-  ctx.arc(x, y, radiusPx, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.restore()
+  const x0 = Math.max(0, Math.floor(cx - r))
+  const y0 = Math.max(0, Math.floor(cy - r))
+  const x1 = Math.min(width - 1, Math.ceil(cx + r))
+  const y1 = Math.min(height - 1, Math.ceil(cy + r))
+  const w = x1 - x0 + 1
+  const h = y1 - y0 + 1
+  if (w <= 0 || h <= 0) return
 
+  const image = ctx.getImageData(x0, y0, w, h)
+  const data = image.data
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = x0 + x + 0.5 - cx
+      const dy = y0 + y + 0.5 - cy
+      const d2 = dx * dx + dy * dy
+      if (d2 > r2) continue
+
+      // Smooth spherical falloff (ball tip)
+      const t = 1 - Math.sqrt(d2) / r
+      const falloff = t * t * (3 - 2 * t)
+      const drop = depth * falloff
+      const i = (y * w + x) * 4
+      const next = Math.max(0, data[i] - drop)
+      data[i] = next
+      data[i + 1] = next
+      data[i + 2] = next
+    }
+  }
+
+  ctx.putImageData(image, x0, y0)
   texture.needsUpdate = true
 }
 
-/** Stamp along a UV segment so strokes stay continuous. */
-export function strokeEmboss(
+/** Drag stroke with light, continuous ball-point stamps. */
+export function strokeBallPoint(
   ctx: CanvasRenderingContext2D,
   texture: THREE.CanvasTexture,
   from: { u: number; v: number },
   to: { u: number; v: number },
+  strength = INDENT_PER_STAMP,
 ) {
-  const brushUv = BRUSH_RADIUS_PX / BUMP_SIZE
+  const brushUv = BALL_RADIUS_PX / BUMP_SIZE
   const dist = Math.hypot(to.u - from.u, to.v - from.v)
+  if (dist < 1e-6) {
+    stampBallPoint(ctx, texture, to.u, to.v, strength * 0.65)
+    return
+  }
+
+  // Slower strokes press a little deeper
+  const speedScale = Math.min(1.25, 0.004 / Math.max(dist, 0.001))
   const step = brushUv * STAMP_SPACING
   const steps = Math.max(1, Math.ceil(dist / step))
+  const stampStrength = strength * (0.5 + 0.5 * Math.min(1, speedScale))
 
   for (let i = 1; i <= steps; i++) {
     const t = i / steps
-    stampEmboss(ctx, texture, from.u + (to.u - from.u) * t, from.v + (to.v - from.v) * t)
+    stampBallPoint(
+      ctx,
+      texture,
+      from.u + (to.u - from.u) * t,
+      from.v + (to.v - from.v) * t,
+      stampStrength,
+    )
   }
 }
 

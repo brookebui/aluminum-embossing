@@ -49,7 +49,7 @@ export default function App() {
       </nav>
 
       <p className="hint">
-        {tool === 'stylus' ? 'Drag to emboss · Space to tilt' : 'Hold Space to tilt'}
+        {tool === 'stylus' ? 'Press or drag slowly to emboss · Space to tilt' : 'Hold Space to tilt'}
       </p>
     </div>
   )

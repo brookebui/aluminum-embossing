@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { useFrame, type ThreeEvent } from '@react-three/fiber'
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { Environment } from '@react-three/drei'
 import * as THREE from 'three'
-import { createBumpCanvas, stampEmboss, strokeEmboss } from './bumpCanvas'
+import {
+  createBumpCanvas,
+  stampBallPoint,
+  strokeBallPoint,
+  INDENT_DWELL_PER_SEC,
+} from './bumpCanvas'
 
 export type Tool = 'cut' | 'stylus' | null
 
@@ -19,14 +24,19 @@ type Props = {
 
 export function AluminumSheet({ tool }: Props) {
   const tiltRef = useRef<THREE.Group>(null)
+  const meshRef = useRef<THREE.Mesh>(null)
   const tiltHeld = useRef(false)
   const pointerNdc = useRef({ x: 0, y: 0 })
   const target = useRef({ x: 0, z: 0 })
   const painting = useRef(false)
   const lastUv = useRef<{ u: number; v: number } | null>(null)
+  const toolRef = useRef(tool)
+  toolRef.current = tool
 
   const bump = useMemo(() => createBumpCanvas(), [])
   const shadowTexture = useMemo(() => createSoftShadowTexture(), [])
+  const raycaster = useMemo(() => new THREE.Raycaster(), [])
+  const { camera, pointer } = useThree()
 
   useEffect(() => {
     const stopPaint = () => {
@@ -79,7 +89,6 @@ export function AluminumSheet({ tool }: Props) {
     }
   }, [bump.texture, shadowTexture])
 
-  // Leaving stylus mode cancels an in-progress stroke
   useEffect(() => {
     if (tool !== 'stylus') {
       painting.current = false
@@ -87,63 +96,79 @@ export function AluminumSheet({ tool }: Props) {
     }
   }, [tool])
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     const tilt = tiltRef.current
-    if (!tilt) return
+    if (tilt) {
+      if (tiltHeld.current) {
+        target.current.x = pointerNdc.current.y * MAX_TILT
+        target.current.z = -pointerNdc.current.x * MAX_TILT
+      } else {
+        target.current.x = 0
+        target.current.z = 0
+      }
 
-    if (tiltHeld.current) {
-      target.current.x = pointerNdc.current.y * MAX_TILT
-      target.current.z = -pointerNdc.current.x * MAX_TILT
-    } else {
-      target.current.x = 0
-      target.current.z = 0
+      const lerp = tiltHeld.current ? TILT_LERP : RETURN_LERP
+      tilt.rotation.x = THREE.MathUtils.lerp(tilt.rotation.x, target.current.x, lerp)
+      tilt.rotation.z = THREE.MathUtils.lerp(tilt.rotation.z, target.current.z, lerp)
     }
 
-    const lerp = tiltHeld.current ? TILT_LERP : RETURN_LERP
-    tilt.rotation.x = THREE.MathUtils.lerp(tilt.rotation.x, target.current.x, lerp)
-    tilt.rotation.z = THREE.MathUtils.lerp(tilt.rotation.z, target.current.z, lerp)
-  })
+    // Raycast every frame while pressing — more reliable than mesh pointer move alone
+    if (
+      !painting.current ||
+      toolRef.current !== 'stylus' ||
+      tiltHeld.current ||
+      !meshRef.current
+    ) {
+      return
+    }
 
-  const paintAt = (uv: THREE.Vector2) => {
-    const next = { u: uv.x, v: uv.y }
+    raycaster.setFromCamera(pointer, camera)
+    const hit = raycaster.intersectObject(meshRef.current, false)[0]
+    if (!hit?.uv) return
+
+    const next = { u: hit.uv.x, v: hit.uv.y }
     if (lastUv.current) {
-      strokeEmboss(bump.ctx, bump.texture, lastUv.current, next)
+      const dist = Math.hypot(next.u - lastUv.current.u, next.v - lastUv.current.v)
+      if (dist > 0.0008) {
+        strokeBallPoint(bump.ctx, bump.texture, lastUv.current, next)
+      } else {
+        // Holding still: tip sinks slowly
+        stampBallPoint(
+          bump.ctx,
+          bump.texture,
+          next.u,
+          next.v,
+          INDENT_DWELL_PER_SEC * Math.min(delta, 0.05),
+        )
+      }
     } else {
-      stampEmboss(bump.ctx, bump.texture, next.u, next.v)
+      stampBallPoint(bump.ctx, bump.texture, next.u, next.v)
     }
     lastUv.current = next
-  }
+  })
 
   const onPointerDown = (e: ThreeEvent<PointerEvent>) => {
-    if (tool !== 'stylus' || tiltHeld.current || !e.uv) return
+    if (tool !== 'stylus' || tiltHeld.current) return
     e.stopPropagation()
     painting.current = true
     lastUv.current = null
-    paintAt(e.uv)
-  }
-
-  const onPointerMove = (e: ThreeEvent<PointerEvent>) => {
-    if (!painting.current || tool !== 'stylus' || tiltHeld.current || !e.uv) return
-    e.stopPropagation()
-    paintAt(e.uv)
-  }
-
-  const onPointerUp = () => {
-    painting.current = false
-    lastUv.current = null
+    if (e.uv) {
+      stampBallPoint(bump.ctx, bump.texture, e.uv.x, e.uv.y)
+      lastUv.current = { u: e.uv.x, v: e.uv.y }
+    }
   }
 
   return (
     <group>
       <ambientLight intensity={0.28} color="#ffffff" />
       <hemisphereLight args={['#f5f5f5', '#cfcbc4', 0.75]} />
-      <directionalLight position={[1.5, 6.0, 1.2]} intensity={1.55} color="#ffffff" />
-      <directionalLight position={[-2.8, 4.0, -1.2]} intensity={0.55} color="#e8ecf4" />
-      <directionalLight position={[2.0, 3.5, 3.0]} intensity={0.4} color="#fff8f2" />
+      {/* Side-biased key light so bump grooves catch specular — overhead wash hides emboss */}
+      <directionalLight position={[4.2, 3.8, 2.6]} intensity={1.65} color="#ffffff" />
+      <directionalLight position={[-3.4, 2.8, -2.2]} intensity={0.7} color="#e8ecf4" />
+      <directionalLight position={[0.8, 5.5, 0.4]} intensity={0.35} color="#fff8f2" />
 
       <Environment preset="studio" environmentIntensity={0.75} />
 
-      {/* Shadow stays on the paper */}
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0.03, 0.001, 0.02]}
@@ -160,22 +185,14 @@ export function AluminumSheet({ tool }: Props) {
       </mesh>
 
       <group ref={tiltRef} position={[0, 0.02, 0]}>
-        <mesh
-          rotation={[-Math.PI / 2, 0, 0]}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerOut={() => {
-            lastUv.current = null
-          }}
-        >
+        <mesh ref={meshRef} rotation={[-Math.PI / 2, 0, 0]} onPointerDown={onPointerDown}>
           <planeGeometry args={[SHEET_W, SHEET_H, 1, 1]} />
           <meshStandardMaterial
             color="#C9CDD1"
             metalness={0.96}
             roughness={0.28}
             bumpMap={bump.texture}
-            bumpScale={0.03}
+            bumpScale={0.45}
             envMapIntensity={0.95}
             side={THREE.DoubleSide}
           />

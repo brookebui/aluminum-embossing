@@ -48,7 +48,8 @@ button {
 }
 
 .app.tool-stylus .scene {
-  cursor: crosshair;
+  /* Ball-point tip cursor (hotspot at center) */
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%232c2a26' fill-opacity='0.55'/%3E%3Ccircle cx='8' cy='8' r='3.2' fill='none' stroke='%232c2a26' stroke-opacity='0.35' stroke-width='1'/%3E%3C/svg%3E") 8 8, crosshair;
 }
 
 .paper {
